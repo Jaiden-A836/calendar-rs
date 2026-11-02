@@ -12,7 +12,6 @@ use crate::ui::layout::calendar_color;
 
 pub fn draw(frame: &mut Frame, app: &mut App, palette: &Palette, area: Rect) {
     let anchor = month_grid_anchor(app.focus_date);
-    app.month_layout_mut().set_grid(area, anchor);
     let cap = app.color_capability();
 
     let block = Block::default()
@@ -35,6 +34,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, palette: &Palette, area: Rect) {
         std::iter::repeat_n(Constraint::Percentage(100 / 7), 7),
     );
     frame.render_widget(header, rows[0]);
+    app.month_layout_mut().set_grid(rows[1], anchor);
 
     let cells = app.month_cells();
     let mut table_rows = Vec::new();

@@ -71,9 +71,11 @@ export CALENDAR_GOOGLE_REDIRECT_URI="http://127.0.0.1:14563/callback"
 ```
 
 3. Complete OAuth and store the access token in the system keychain (`calendar-rs` / `google-oauth`).
-4. `Ctrl+Y` verifies the stored token. Full import uses `GoogleProvider` + `providers::sync::spawn_sync` (background thread; does not block the TUI loop).
+`Ctrl+Y` starts Google and/or CalDAV sync on a background thread. When it finishes, remote events are merged into the open calendar (matched by `external_id`) without replacing local-only events. The interface keeps redrawing during the request.
 
-Events from Google use `external_id` to avoid duplicates on re-sync.
+CalDAV uses PROPFIND (principal, calendar home, calendar list) and a `calendar-query` REPORT, then imports each `calendar-data` iCalendar payload.
+
+Mouse capture is optional. If the terminal rejects it, the app still runs; use arrows, Page Up/Down, `[` / `]`, and the letter view keys. Header buttons and the month grid use the same rectangles that were drawn, so clicks track the current width instead of a fixed column map. Color falls back when truecolor is unavailable.
 
 ### CalDAV (Google CalDAV, iCloud, Apple, etc.)
 
@@ -83,9 +85,9 @@ export CALENDAR_CALDAV_USERNAME="you@example.com"
 export CALENDAR_CALDAV_PASSWORD="app-specific-password"
 ```
 
-`CalDavProvider` validates PROPFIND; full calendar-query sync is not complete in this release.
+`CalDavProvider` connects with PROPFIND and imports events with REPORT. Full two-way write-back is not implemented.
 
-macOS EventKit is not integrated; use CalDAV where available.
+macOS EventKit is not integrated; use CalDAV where available. Mouse, resize, and color were checked against crossterm’s terminal-agnostic backend (capability detection plus keyboard fallbacks). They were not executed inside every emulator.
 
 ## Platform testing
 

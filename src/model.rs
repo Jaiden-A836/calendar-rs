@@ -1,5 +1,6 @@
 use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -272,6 +273,34 @@ impl CalendarStore {
         self.events.len() != len
     }
 
+    pub fn merge_remote(&mut self, remote: CalendarStore) {
+        let mut id_map = HashMap::new();
+        for cal in remote.calendars {
+            if matches!(cal.source, CalendarSource::Local) {
+                continue;
+            }
+            if let Some(existing) = self.calendars.iter_mut().find(|c| c.id == cal.id) {
+                existing.name = cal.name;
+                existing.color = cal.color;
+                existing.enabled = cal.enabled;
+                id_map.insert(cal.id, existing.id);
+            } else if let Some(existing) = self.calendars.iter().find(|c| sources_match(c, &cal)) {
+                id_map.insert(cal.id, existing.id);
+            } else {
+                id_map.insert(cal.id, cal.id);
+                self.calendars.push(cal);
+            }
+        }
+        for mut event in remote.events {
+            if let Some(mapped) = id_map.get(&event.calendar_id) {
+                event.calendar_id = *mapped;
+            }
+            if event.external_id.is_some() {
+                self.upsert_event(event);
+            }
+        }
+    }
+
     pub fn move_event_day(&mut self, id: Uuid, delta_days: i64) -> crate::Result<()> {
         let event = self
             .events
@@ -281,6 +310,18 @@ impl CalendarStore {
         shift_event(event, delta_days);
         event.updated_at = Utc::now();
         Ok(())
+    }
+}
+
+fn sources_match(left: &Calendar, right: &Calendar) -> bool {
+    match (&left.source, &right.source) {
+        (
+            CalendarSource::Google { remote_id: a, .. },
+            CalendarSource::Google { remote_id: b, .. },
+        ) => a == b,
+        (CalendarSource::CalDav { href: a, .. }, CalendarSource::CalDav { href: b, .. }) => a == b,
+        (CalendarSource::Local, CalendarSource::Local) => left.id == right.id,
+        _ => false,
     }
 }
 

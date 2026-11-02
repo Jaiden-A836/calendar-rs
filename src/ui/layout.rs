@@ -16,10 +16,14 @@ pub struct MonthLayout {
 
 impl MonthLayout {
     pub fn set_grid(&mut self, area: Rect, anchor: chrono::NaiveDate) {
-        self.origin_x = area.x + 1;
-        self.origin_y = area.y + 2;
-        self.cell_w = (area.width.saturating_sub(2)) / 7;
-        self.cell_h = (area.height.saturating_sub(2)) / 6;
+        if area.width < 7 || area.height == 0 {
+            self.anchor = None;
+            return;
+        }
+        self.origin_x = area.x;
+        self.origin_y = area.y;
+        self.cell_w = area.width / 7;
+        self.cell_h = (area.height / 6).max(1);
         self.anchor = Some(anchor);
     }
 
@@ -49,46 +53,22 @@ pub struct ToolbarLayout {
 }
 
 impl ToolbarLayout {
-    pub fn set_from_area(&mut self, area: Rect) {
-        let y0 = area.y + 1;
-        let h = 1;
-        self.prev = Rect {
-            x: area.x + 1,
-            y: y0,
-            width: 3,
-            height: h,
-        };
-        self.next = Rect {
-            x: area.x + 5,
-            y: y0,
-            width: 3,
-            height: h,
-        };
-        self.today = Rect {
-            x: area.x + 9,
-            y: y0,
-            width: 5,
-            height: h,
-        };
-        let right = area.x + area.width.saturating_sub(22);
-        self.month = Rect {
-            x: right,
-            y: y0,
-            width: 6,
-            height: h,
-        };
-        self.week = Rect {
-            x: right + 7,
-            y: y0,
-            width: 6,
-            height: h,
-        };
-        self.day = Rect {
-            x: right + 14,
-            y: y0,
-            width: 5,
-            height: h,
-        };
+    /// Hit targets are the same rectangles used to draw each control.
+    pub fn assign(
+        &mut self,
+        prev: Rect,
+        next: Rect,
+        today: Rect,
+        month: Rect,
+        week: Rect,
+        day: Rect,
+    ) {
+        self.prev = prev;
+        self.next = next;
+        self.today = today;
+        self.month = month;
+        self.week = week;
+        self.day = day;
     }
 
     pub fn hit(&self, x: u16, y: u16) -> Option<ToolbarHit> {
@@ -131,5 +111,36 @@ pub fn calendar_color(color: CalendarColor, cap: ColorCapability) -> Color {
         Color::Rgb(color.r, color.g, color.b)
     } else {
         Palette::for_capability(cap).accent
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toolbar_hits_follow_assigned_rects() {
+        let mut bar = ToolbarLayout::default();
+        bar.assign(
+            Rect::new(1, 1, 3, 1),
+            Rect::new(4, 1, 3, 1),
+            Rect::new(8, 1, 7, 1),
+            Rect::new(40, 1, 7, 1),
+            Rect::new(48, 1, 6, 1),
+            Rect::new(55, 1, 5, 1),
+        );
+        assert_eq!(bar.hit(1, 1), Some(ToolbarHit::Prev));
+        assert_eq!(bar.hit(41, 1), Some(ToolbarHit::ViewMonth));
+        assert_eq!(bar.hit(20, 1), None);
+    }
+
+    #[test]
+    fn narrow_month_grid_ignores_clicks() {
+        let mut grid = MonthLayout::default();
+        grid.set_grid(
+            Rect::new(0, 0, 4, 2),
+            chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+        );
+        assert!(grid.cell_at(1, 1).is_none());
     }
 }

@@ -26,32 +26,56 @@ pub fn draw(frame: &mut Frame, app: &mut App, palette: &Palette) {
         ])
         .split(area);
 
-    app.toolbar_mut().set_from_area(chunks[0]);
+    let header = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(palette.surface))
+        .style(Style::default().bg(palette.bg));
+    let inner = header.inner(chunks[0]);
+    frame.render_widget(header, chunks[0]);
 
-    let header_line = Line::from(vec![
-        Span::styled(" ◀ ", Style::default().fg(palette.muted)),
-        Span::styled(" ▶ ", Style::default().fg(palette.muted)),
-        Span::styled(" today ", Style::default().fg(palette.muted)),
-        Span::raw("  "),
-        Span::styled(
-            app.title(),
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Length(3),
+            Constraint::Length(3),
+            Constraint::Length(7),
+            Constraint::Min(4),
+            Constraint::Length(7),
+            Constraint::Length(6),
+            Constraint::Length(5),
+        ])
+        .split(inner);
+    app.toolbar_mut()
+        .assign(cols[0], cols[1], cols[2], cols[4], cols[5], cols[6]);
+
+    let buttons = [
+        (cols[0], "◀", palette.muted, false),
+        (cols[1], "▶", palette.muted, false),
+        (cols[2], "today", palette.muted, false),
+        (
+            cols[4],
+            "month",
+            palette.accent,
+            app.view == ViewMode::Month,
+        ),
+        (cols[5], "week", palette.accent, app.view == ViewMode::Week),
+        (cols[6], "day", palette.accent, app.view == ViewMode::Day),
+    ];
+    for (rect, label, color, active) in buttons {
+        let style = if active {
+            Style::default().fg(color).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(color)
+        };
+        frame.render_widget(Paragraph::new(label).style(style), rect);
+    }
+    frame.render_widget(
+        Paragraph::new(app.title()).style(
             Style::default()
                 .fg(palette.text)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::raw("  "),
-        Span::styled(" month ", Style::default().fg(palette.accent)),
-        Span::styled(" week ", Style::default().fg(palette.accent)),
-        Span::styled(" day ", Style::default().fg(palette.accent)),
-    ]);
-    frame.render_widget(
-        Paragraph::new(header_line).block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(palette.surface))
-                .style(Style::default().bg(palette.bg)),
-        ),
-        chunks[0],
+        cols[3],
     );
 
     match app.screen {

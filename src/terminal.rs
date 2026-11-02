@@ -31,10 +31,11 @@ impl TerminalSession {
         stdout()
             .execute(EnterAlternateScreen)
             .and_then(|o| o.execute(Hide))
-            .and_then(|o| o.execute(EnableMouseCapture))
             .map_err(|e| Error::Terminal(e.to_string()))?;
+        let mouse = stdout().execute(EnableMouseCapture).is_ok();
 
-        let caps = capabilities::detect();
+        let mut caps = capabilities::detect();
+        caps.mouse = mouse && caps.mouse;
         let palette = Palette::for_capability(caps.color);
         let backend = CrosstermBackend::new(stdout());
         let terminal = Terminal::new(backend).map_err(|e| Error::Terminal(e.to_string()))?;
@@ -126,6 +127,8 @@ impl input::KeyAction {
             KeyCode::Char('d') => Self::ViewDay,
             KeyCode::Left => Self::Prev,
             KeyCode::Right => Self::Next,
+            KeyCode::PageUp => Self::Prev,
+            KeyCode::PageDown => Self::Next,
             KeyCode::Up => Self::Up,
             KeyCode::Down => Self::Down,
             KeyCode::Enter => Self::Confirm,

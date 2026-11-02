@@ -6,8 +6,7 @@ use crate::model::{
     expand_occurrences, month_grid_anchor, week_start, CalendarStore, Event, EventTime, Recurrence,
     Reminder, ViewMode,
 };
-use crate::providers::google::GoogleProvider;
-use crate::providers::CalendarProvider;
+use crate::providers::sync::{self, SyncHandle, SyncMessage};
 use crate::providers::ConnectionState;
 use crate::reminders::{DueReminder, ReminderScheduler};
 use crate::storage;
@@ -87,6 +86,7 @@ pub struct App {
     reminder_scheduler: ReminderScheduler,
     pub active_alert: Option<DueReminder>,
     color_cap: ColorCapability,
+    sync_job: Option<SyncHandle>,
 }
 
 impl App {
@@ -120,6 +120,7 @@ impl App {
             reminder_scheduler: ReminderScheduler::new(),
             active_alert: None,
             color_cap: ColorCapability::Basic,
+            sync_job: None,
         })
     }
 
@@ -132,6 +133,7 @@ impl App {
         self.color_cap = terminal.caps.color;
         loop {
             self.poll_reminders();
+            self.poll_sync();
             let palette = terminal.palette;
             terminal.draw(|frame| ui::draw(frame, self, &palette))?;
             if let Some(event) =
@@ -200,7 +202,9 @@ impl App {
             KeyAction::ViewWeek => self.view = ViewMode::Week,
             KeyAction::ViewDay => self.view = ViewMode::Day,
             KeyAction::Today => self.focus_date = Utc::now().date_naive(),
-            KeyAction::Sync => self.try_sync_google(),
+            KeyAction::Char('[') => self.navigate_prev(),
+            KeyAction::Char(']') => self.navigate_next(),
+            KeyAction::Sync => self.start_sync(),
             KeyAction::MoveEventLeft => self.move_selected_event(-1),
             KeyAction::MoveEventRight => self.move_selected_event(1),
             KeyAction::Prev => self.navigate_prev(),
@@ -413,30 +417,42 @@ impl App {
         }
     }
 
-    fn try_sync_google(&mut self) {
-        match GoogleProvider::from_env() {
-            Ok(mut provider) => {
-                self.provider_state = ConnectionState::Connecting;
-                self.status_message = "Google sync: checking token…".into();
-                let Ok(rt) = tokio::runtime::Runtime::new() else {
-                    self.status_message = "Could not start async runtime.".into();
-                    return;
-                };
-                match rt.block_on(provider.connect()) {
+    fn start_sync(&mut self) {
+        if self.sync_job.is_some() {
+            self.status_message = "Sync already running.".into();
+            return;
+        }
+        self.provider_state = ConnectionState::Connecting;
+        self.status_message = "Syncing…".into();
+        self.sync_job = Some(sync::spawn_configured_sync(self.store.clone()));
+    }
+
+    fn poll_sync(&mut self) {
+        let msg = {
+            let Some(job) = self.sync_job.as_ref() else {
+                return;
+            };
+            let Some(msg) = job.poll() else {
+                return;
+            };
+            msg
+        };
+        match msg {
+            SyncMessage::Progress(text) => self.status_message = text,
+            SyncMessage::Finished { result, store } => {
+                self.sync_job = None;
+                match result {
                     Ok(()) => {
+                        self.store.merge_remote(store);
+                        self.dirty = true;
                         self.provider_state = ConnectionState::Connected;
-                        self.status_message =
-                            "Google token OK. Use providers::sync for full import.".into();
+                        self.status_message = "Sync applied to local calendar.".into();
                     }
                     Err(e) => {
                         self.provider_state = ConnectionState::Error(e.to_string());
-                        self.status_message = format!("Google: {e}");
+                        self.status_message = format!("Sync failed: {e}");
                     }
                 }
-            }
-            Err(e) => {
-                self.provider_state = ConnectionState::Error(e.to_string());
-                self.status_message = e.to_string();
             }
         }
     }

@@ -11,8 +11,6 @@ use crate::model::{CalendarStore, Event, EventTime, Recurrence};
 
 pub fn import_into_store(store: &mut CalendarStore, path: &Path) -> Result<usize> {
     let data = std::fs::read_to_string(path)?;
-    let calendar = IcalCalendar::from_str(&data).map_err(|e| Error::Parse(e.to_string()))?;
-
     let cal_id = store
         .calendars
         .iter()
@@ -20,10 +18,19 @@ pub fn import_into_store(store: &mut CalendarStore, path: &Path) -> Result<usize
         .map(|c| c.id)
         .or_else(|| store.primary_calendar_id())
         .ok_or_else(|| Error::Parse("no target calendar".into()))?;
+    import_ics_text(store, &data, cal_id)
+}
 
+/// Parse an iCalendar document into `calendar_id`, using each UID as `external_id`.
+pub fn import_ics_text(
+    store: &mut CalendarStore,
+    data: &str,
+    calendar_id: uuid::Uuid,
+) -> Result<usize> {
+    let calendar = IcalCalendar::from_str(data).map_err(|e| Error::Parse(e.to_string()))?;
     let mut count = 0usize;
     for event in calendar.events() {
-        if let Some(parsed) = parse_ical_event(cal_id, event) {
+        if let Some(parsed) = parse_ical_event(calendar_id, event) {
             store.upsert_event(parsed);
             count += 1;
         }
@@ -44,10 +51,9 @@ pub fn export_store(store: &CalendarStore, path: &Path) -> Result<()> {
 
 fn parse_ical_event(calendar_id: uuid::Uuid, raw: &IcalEvent) -> Option<Event> {
     let title = raw.get_summary()?.to_string();
-    let uid = raw
-        .get_uid()
-        .and_then(|v| uuid::Uuid::parse_str(v).ok())
-        .unwrap_or_else(uuid::Uuid::new_v4);
+    let uid_raw = raw.get_uid().unwrap_or("");
+    let uid = uuid::Uuid::parse_str(uid_raw).unwrap_or_else(|_| uuid::Uuid::new_v4());
+    let external_id = (!uid_raw.is_empty()).then(|| uid_raw.to_string());
 
     let start = raw.get_start()?;
     let end = raw.get_end().or_else(|| raw.get_start())?;
@@ -70,7 +76,7 @@ fn parse_ical_event(calendar_id: uuid::Uuid, raw: &IcalEvent) -> Option<Event> {
         end,
         recurrence,
         reminders: Vec::new(),
-        external_id: None,
+        external_id,
         created_at: now,
         updated_at: now,
     })
