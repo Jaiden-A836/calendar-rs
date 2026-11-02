@@ -1,0 +1,496 @@
+use chrono::{Datelike, Duration, NaiveDate, NaiveTime, Utc};
+use uuid::Uuid;
+
+use crate::error::{Error, Result};
+use crate::model::{
+    expand_occurrences, month_grid_anchor, week_start, CalendarStore, Event, EventTime, Recurrence,
+    Reminder, ViewMode,
+};
+use crate::providers::ConnectionState;
+use crate::storage;
+use crate::terminal::input::{InputEvent, KeyAction};
+use crate::terminal::TerminalSession;
+use crate::ui;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Screen {
+    Calendar,
+    EventEditor,
+    Search,
+    Status,
+}
+
+#[derive(Clone, Debug)]
+pub struct EventDraft {
+    pub id: Option<Uuid>,
+    pub title: String,
+    pub description: String,
+    pub location: String,
+    pub all_day: bool,
+    pub date: NaiveDate,
+    pub start_time: NaiveTime,
+    pub end_time: NaiveTime,
+    pub recurrence: String,
+    pub reminder_minutes: Option<i64>,
+    pub field: EditorField,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditorField {
+    Title,
+    Description,
+    Location,
+    Date,
+    Start,
+    End,
+    Recurrence,
+    Reminder,
+}
+
+impl Default for EventDraft {
+    fn default() -> Self {
+        let date = Utc::now().date_naive();
+        Self {
+            id: None,
+            title: String::new(),
+            description: String::new(),
+            location: String::new(),
+            all_day: false,
+            date,
+            start_time: NaiveTime::from_hms_opt(9, 0, 0).unwrap(),
+            end_time: NaiveTime::from_hms_opt(10, 0, 0).unwrap(),
+            recurrence: String::new(),
+            reminder_minutes: Some(15),
+            field: EditorField::Title,
+        }
+    }
+}
+
+pub struct App {
+    pub store: CalendarStore,
+    pub view: ViewMode,
+    pub focus_date: NaiveDate,
+    pub selected_event: Option<Uuid>,
+    pub screen: Screen,
+    pub draft: EventDraft,
+    pub search_query: String,
+    pub status_message: String,
+    pub provider_state: ConnectionState,
+    pub dirty: bool,
+    month_layout: ui::layout::MonthLayout,
+}
+
+impl App {
+    pub fn set_month_layout(&mut self, layout: ui::layout::MonthLayout) {
+        self.month_layout = layout;
+    }
+
+    pub fn month_layout_mut(&mut self) -> &mut ui::layout::MonthLayout {
+        &mut self.month_layout
+    }
+    pub fn load() -> Result<Self> {
+        let store = storage::load_store().unwrap_or_else(|_| CalendarStore::default_local());
+        let focus_date = Utc::now().date_naive();
+        Ok(Self {
+            store,
+            view: ViewMode::Month,
+            focus_date,
+            selected_event: None,
+            screen: Screen::Calendar,
+            draft: EventDraft::default(),
+            search_query: String::new(),
+            status_message: String::new(),
+            provider_state: ConnectionState::Disconnected,
+            dirty: false,
+            month_layout: ui::layout::MonthLayout::default(),
+        })
+    }
+
+    pub fn run(&mut self) -> Result<()> {
+        let mut terminal = TerminalSession::enter()?;
+        loop {
+            let palette = terminal.palette;
+            terminal.draw(|frame| ui::draw(frame, self, &palette))?;
+            if let Some(event) =
+                terminal.poll_event(crate::providers::sync::default_poll_interval())?
+            {
+                if self.handle_input(event)? {
+                    break;
+                }
+            }
+        }
+        if self.dirty {
+            storage::save_store(&self.store)?;
+        }
+        Ok(())
+    }
+
+    fn handle_input(&mut self, event: InputEvent) -> Result<bool> {
+        match event {
+            InputEvent::None => Ok(false),
+            InputEvent::Resize { .. } => Ok(false),
+            InputEvent::Scroll { lines } => {
+                self.navigate_days(lines as i64);
+                Ok(false)
+            }
+            InputEvent::MouseClick { x, y } => {
+                self.handle_mouse(x, y);
+                Ok(false)
+            }
+            InputEvent::Key(action) => self.handle_key(action),
+        }
+    }
+
+    fn handle_key(&mut self, action: KeyAction) -> Result<bool> {
+        match self.screen {
+            Screen::EventEditor => self.handle_editor_key(action),
+            Screen::Search => self.handle_search_key(action),
+            _ => self.handle_calendar_key(action),
+        }
+    }
+
+    fn handle_calendar_key(&mut self, action: KeyAction) -> Result<bool> {
+        match action {
+            KeyAction::Quit => return Ok(true),
+            KeyAction::Save => {
+                storage::save_store(&self.store)?;
+                self.status_message = "Saved.".into();
+                self.dirty = false;
+            }
+            KeyAction::NewEvent => self.open_new_event(),
+            KeyAction::EditEvent => self.open_edit_selected(),
+            KeyAction::DeleteEvent => self.delete_selected(),
+            KeyAction::Search => {
+                self.screen = Screen::Search;
+                self.search_query.clear();
+            }
+            KeyAction::ViewMonth => self.view = ViewMode::Month,
+            KeyAction::ViewWeek => self.view = ViewMode::Week,
+            KeyAction::ViewDay => self.view = ViewMode::Day,
+            KeyAction::Prev => self.navigate_prev(),
+            KeyAction::Next => self.navigate_next(),
+            KeyAction::Up => self.move_selection(-7),
+            KeyAction::Down => self.move_selection(7),
+            KeyAction::Confirm => self.open_edit_selected(),
+            KeyAction::Char('?') => {
+                self.screen = Screen::Status;
+                self.status_message = help_text();
+            }
+            KeyAction::Cancel if self.screen == Screen::Status => {
+                self.screen = Screen::Calendar;
+            }
+            _ => {}
+        }
+        Ok(false)
+    }
+
+    fn handle_search_key(&mut self, action: KeyAction) -> Result<bool> {
+        match action {
+            KeyAction::Cancel | KeyAction::Quit => self.screen = Screen::Calendar,
+            KeyAction::Confirm => {
+                if let Some(first) = self.store.search(&self.search_query).first() {
+                    self.selected_event = Some(first.id);
+                    self.focus_date = first.sort_key().0;
+                }
+                self.screen = Screen::Calendar;
+            }
+            KeyAction::Char(c) => self.search_query.push(c),
+            KeyAction::DeleteEvent => {
+                self.search_query.pop();
+            }
+            _ => {}
+        }
+        Ok(false)
+    }
+
+    fn handle_editor_key(&mut self, action: KeyAction) -> Result<bool> {
+        match action {
+            KeyAction::Cancel => self.screen = Screen::Calendar,
+            KeyAction::Confirm => self.commit_draft()?,
+            KeyAction::NextField => self.draft.field = self.draft.field.next(),
+            KeyAction::PrevField => self.draft.field = self.draft.field.prev_field(),
+            KeyAction::Char(c) => self.draft.push_char(c),
+            KeyAction::DeleteEvent => {
+                self.draft.pop_char();
+            }
+            _ => {}
+        }
+        Ok(false)
+    }
+
+    fn handle_mouse(&mut self, x: u16, y: u16) {
+        if self.view != ViewMode::Month {
+            return;
+        }
+        if let Some(day) = self.month_layout.cell_at(x, y) {
+            self.focus_date = day;
+            let events = self.store.events_on(day);
+            self.selected_event = events.first().map(|e| e.id);
+        }
+    }
+
+    fn navigate_prev(&mut self) {
+        match self.view {
+            ViewMode::Month => self.focus_date -= Duration::days(1),
+            ViewMode::Week => self.focus_date -= Duration::days(7),
+            ViewMode::Day => self.focus_date -= Duration::days(1),
+        }
+    }
+
+    fn navigate_next(&mut self) {
+        match self.view {
+            ViewMode::Month => self.focus_date += Duration::days(1),
+            ViewMode::Week => self.focus_date += Duration::days(7),
+            ViewMode::Day => self.focus_date += Duration::days(1),
+        }
+    }
+
+    fn navigate_days(&mut self, delta: i64) {
+        self.focus_date += Duration::days(delta);
+    }
+
+    fn move_selection(&mut self, delta_days: i64) {
+        self.focus_date += Duration::days(delta_days);
+    }
+
+    fn open_new_event(&mut self) {
+        self.draft = EventDraft {
+            date: self.focus_date,
+            id: None,
+            ..Default::default()
+        };
+        self.screen = Screen::EventEditor;
+    }
+
+    fn open_edit_selected(&mut self) {
+        let Some(id) = self.selected_event else {
+            self.open_new_event();
+            return;
+        };
+        let Some(event) = self.store.events.iter().find(|e| e.id == id).cloned() else {
+            return;
+        };
+        self.draft = EventDraft::from_event(&event);
+        self.screen = Screen::EventEditor;
+    }
+
+    fn delete_selected(&mut self) {
+        if let Some(id) = self.selected_event {
+            if self.store.delete_event(id) {
+                self.dirty = true;
+                self.selected_event = None;
+            }
+        }
+    }
+
+    fn commit_draft(&mut self) -> Result<()> {
+        if self.draft.title.trim().is_empty() {
+            self.status_message = "Title required.".into();
+            return Ok(());
+        }
+        let cal_id = self
+            .store
+            .primary_calendar_id()
+            .ok_or_else(|| Error::Other("no calendar".into()))?;
+
+        let mut event = self.draft.to_event(cal_id)?;
+        if let Some(id) = self.draft.id {
+            event.id = id;
+        }
+        self.store.upsert_event(event);
+        self.dirty = true;
+        self.screen = Screen::Calendar;
+        Ok(())
+    }
+
+    pub fn title(&self) -> String {
+        match self.view {
+            ViewMode::Month => format!(
+                "{} {}",
+                month_name(self.focus_date.month()),
+                self.focus_date.year()
+            ),
+            ViewMode::Week => format!(
+                "Week of {}",
+                week_start(self.focus_date).format("%b %d, %Y")
+            ),
+            ViewMode::Day => self.focus_date.format("%A, %b %d, %Y").to_string(),
+        }
+    }
+
+    pub fn month_cells(&self) -> Vec<NaiveDate> {
+        let anchor = month_grid_anchor(self.focus_date);
+        (0..42).map(|i| anchor + Duration::days(i)).collect()
+    }
+
+    pub fn week_days(&self) -> Vec<NaiveDate> {
+        let start = week_start(self.focus_date);
+        (0..7).map(|i| start + Duration::days(i)).collect()
+    }
+
+    pub fn occurrences_on(&self, day: NaiveDate) -> Vec<NaiveDate> {
+        let mut days = Vec::new();
+        for event in &self.store.events {
+            if event.recurrence.is_some() {
+                days.extend(expand_occurrences(event, day, day));
+            } else if event.touches_date(day) {
+                days.push(day);
+            }
+        }
+        days.sort();
+        days.dedup();
+        days
+    }
+}
+
+impl EditorField {
+    fn next(self) -> Self {
+        use EditorField::*;
+        match self {
+            Title => Description,
+            Description => Location,
+            Location => Date,
+            Date => Start,
+            Start => End,
+            End => Recurrence,
+            Recurrence => Reminder,
+            Reminder => Title,
+        }
+    }
+}
+
+impl EventDraft {
+    fn from_event(event: &Event) -> Self {
+        let (date, start_time, end_time, all_day) = match (&event.start, &event.end) {
+            (EventTime::AllDay { date }, _) => (*date, NaiveTime::MIN, NaiveTime::MIN, true),
+            (EventTime::Timed { start, .. }, EventTime::Timed { end, .. }) => {
+                (start.date_naive(), start.time(), end.time(), false)
+            }
+            _ => (
+                Utc::now().date_naive(),
+                NaiveTime::MIN,
+                NaiveTime::MIN,
+                false,
+            ),
+        };
+        Self {
+            id: Some(event.id),
+            title: event.title.clone(),
+            description: event.description.clone().unwrap_or_default(),
+            location: event.location.clone().unwrap_or_default(),
+            all_day,
+            date,
+            start_time,
+            end_time,
+            recurrence: event
+                .recurrence
+                .as_ref()
+                .map(|r| match r {
+                    Recurrence::RRule(s) => s.clone(),
+                })
+                .unwrap_or_default(),
+            reminder_minutes: event.reminders.first().map(|r| r.minutes_before),
+            field: EditorField::Title,
+        }
+    }
+
+    fn push_char(&mut self, c: char) {
+        match self.field {
+            EditorField::Title => self.title.push(c),
+            EditorField::Description => self.description.push(c),
+            EditorField::Location => self.location.push(c),
+            EditorField::Date | EditorField::Start | EditorField::End => {}
+            EditorField::Recurrence => self.recurrence.push(c),
+            EditorField::Reminder => {}
+        }
+    }
+
+    fn pop_char(&mut self) {
+        match self.field {
+            EditorField::Title => {
+                self.title.pop();
+            }
+            EditorField::Description => {
+                self.description.pop();
+            }
+            EditorField::Location => {
+                self.location.pop();
+            }
+            EditorField::Recurrence => {
+                self.recurrence.pop();
+            }
+            _ => {}
+        }
+    }
+
+    fn to_event(&self, calendar_id: Uuid) -> Result<Event> {
+        let mut event = if self.all_day {
+            Event::new_all_day(calendar_id, self.title.trim(), self.date)
+        } else {
+            let start = self
+                .date
+                .and_time(self.start_time)
+                .and_local_timezone(Utc)
+                .single()
+                .ok_or_else(|| Error::Other("invalid start time".into()))?;
+            let end = self
+                .date
+                .and_time(self.end_time)
+                .and_local_timezone(Utc)
+                .single()
+                .ok_or_else(|| Error::Other("invalid end time".into()))?;
+            Event::new_timed(calendar_id, self.title.trim(), start, end)
+        };
+        event.title = self.title.trim().into();
+        event.description = (!self.description.is_empty()).then(|| self.description.clone());
+        event.location = (!self.location.is_empty()).then(|| self.location.clone());
+        event.recurrence = if self.recurrence.trim().is_empty() {
+            None
+        } else {
+            Some(Recurrence::RRule(self.recurrence.trim().into()))
+        };
+        event.reminders = self
+            .reminder_minutes
+            .map(|m| vec![Reminder { minutes_before: m }])
+            .unwrap_or_default();
+        Ok(event)
+    }
+}
+
+impl EditorField {
+    pub fn prev_field(self) -> Self {
+        use EditorField::*;
+        match self {
+            Title => Reminder,
+            Description => Title,
+            Location => Description,
+            Date => Location,
+            Start => Date,
+            End => Start,
+            Recurrence => End,
+            Reminder => Recurrence,
+        }
+    }
+}
+
+fn month_name(month: u32) -> &'static str {
+    match month {
+        1 => "January",
+        2 => "February",
+        3 => "March",
+        4 => "April",
+        5 => "May",
+        6 => "June",
+        7 => "July",
+        8 => "August",
+        9 => "September",
+        10 => "October",
+        11 => "November",
+        12 => "December",
+        _ => "",
+    }
+}
+
+fn help_text() -> String {
+    "Ctrl+Q quit · n/w/d views · arrows navigate · Ctrl+N new · Ctrl+E edit · Shift+Del delete · Ctrl+F search · Ctrl+S save · mouse: click day".into()
+}
