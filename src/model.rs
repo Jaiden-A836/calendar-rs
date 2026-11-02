@@ -85,6 +85,8 @@ pub struct Event {
     pub end: EventTime,
     pub recurrence: Option<Recurrence>,
     pub reminders: Vec<Reminder>,
+    #[serde(default)]
+    pub external_id: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -118,6 +120,7 @@ impl Event {
             end: EventTime::Timed { start, end },
             recurrence: None,
             reminders: Vec::new(),
+            external_id: None,
             created_at: now,
             updated_at: now,
         }
@@ -135,6 +138,7 @@ impl Event {
             end: EventTime::AllDay { date },
             recurrence: None,
             reminders: Vec::new(),
+            external_id: None,
             created_at: now,
             updated_at: now,
         }
@@ -191,11 +195,17 @@ impl CalendarStore {
         self.calendars.iter().find(|c| c.id == id)
     }
 
+    pub fn event_color(&self, calendar_id: Uuid) -> CalendarColor {
+        self.calendar(calendar_id)
+            .map(|c| c.color)
+            .unwrap_or_else(CalendarColor::steel)
+    }
+
     pub fn events_on(&self, day: NaiveDate) -> Vec<&Event> {
         let mut out: Vec<&Event> = self
             .events
             .iter()
-            .filter(|e| self.calendar_enabled(e.calendar_id) && e.touches_date(day))
+            .filter(|e| self.calendar_enabled(e.calendar_id) && event_occurs_on(e, day))
             .collect();
         out.sort_by_key(|e| e.sort_key());
         out
@@ -241,6 +251,14 @@ impl CalendarStore {
     }
 
     pub fn upsert_event(&mut self, event: Event) {
+        let mut event = event;
+        if let Some(ext) = &event.external_id {
+            if let Some(existing) = self.events.iter().find(|e| {
+                e.calendar_id == event.calendar_id && e.external_id.as_deref() == Some(ext.as_str())
+            }) {
+                event.id = existing.id;
+            }
+        }
         if let Some(existing) = self.events.iter_mut().find(|e| e.id == event.id) {
             *existing = event;
         } else {
@@ -289,6 +307,14 @@ pub fn month_grid_anchor(date: NaiveDate) -> NaiveDate {
 pub fn week_start(date: NaiveDate) -> NaiveDate {
     let weekday = date.weekday().num_days_from_sunday();
     date - Duration::days(weekday as i64)
+}
+
+pub fn event_occurs_on(event: &Event, day: NaiveDate) -> bool {
+    if event.recurrence.is_some() {
+        !expand_occurrences(event, day, day).is_empty()
+    } else {
+        event.touches_date(day)
+    }
 }
 
 use std::str::FromStr;
@@ -364,5 +390,23 @@ mod tests {
         let e = Event::new_all_day(cal_id, "Test", day);
         store.events.push(e);
         assert_eq!(store.events_on(day).len(), 1);
+    }
+
+    #[test]
+    fn upsert_dedup_external_id() {
+        let mut store = CalendarStore::default_local();
+        let cal_id = store.primary_calendar_id().unwrap();
+        let mut a = Event::new_all_day(cal_id, "A", NaiveDate::from_ymd_opt(2026, 1, 1).unwrap());
+        a.external_id = Some("remote-1".into());
+        store.upsert_event(a);
+        let mut b = Event::new_all_day(
+            cal_id,
+            "A updated",
+            NaiveDate::from_ymd_opt(2026, 1, 2).unwrap(),
+        );
+        b.external_id = Some("remote-1".into());
+        store.upsert_event(b);
+        assert_eq!(store.events.len(), 1);
+        assert_eq!(store.events[0].title, "A updated");
     }
 }

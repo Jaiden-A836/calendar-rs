@@ -8,10 +8,12 @@ use ratatui::Frame;
 use crate::app::App;
 use crate::model::month_grid_anchor;
 use crate::theme::Palette;
+use crate::ui::layout::calendar_color;
 
 pub fn draw(frame: &mut Frame, app: &mut App, palette: &Palette, area: Rect) {
     let anchor = month_grid_anchor(app.focus_date);
     app.month_layout_mut().set_grid(area, anchor);
+    let cap = app.color_capability();
 
     let block = Block::default()
         .borders(Borders::ALL)
@@ -41,21 +43,31 @@ pub fn draw(frame: &mut Frame, app: &mut App, palette: &Palette, area: Rect) {
         for day in week {
             let in_month = day.month() == app.focus_date.month();
             let is_focus = *day == app.focus_date;
-            let count = app.store.events_on(*day).len();
-            let label = if count > 0 {
-                format!("{} ·{}", day.day(), count)
-            } else {
-                format!("{}", day.day())
-            };
-            let mut style = Style::default().fg(if in_month {
-                palette.text
-            } else {
-                palette.muted
-            });
-            if is_focus {
-                style = style.fg(palette.accent).add_modifier(Modifier::BOLD);
+            let events = app.store.events_on(*day);
+            let mut lines = vec![Line::from(Span::styled(
+                format!("{}", day.day()),
+                Style::default()
+                    .fg(if is_focus {
+                        palette.accent
+                    } else if in_month {
+                        palette.text
+                    } else {
+                        palette.muted
+                    })
+                    .add_modifier(if is_focus {
+                        Modifier::BOLD
+                    } else {
+                        Modifier::empty()
+                    }),
+            ))];
+            for event in events.iter().take(3) {
+                let color = calendar_color(app.store.event_color(event.calendar_id), cap);
+                lines.push(Line::from(Span::styled(
+                    truncate(&event.title, 8),
+                    Style::default().fg(color),
+                )));
             }
-            row_cells.push(Cell::from(Line::from(Span::styled(label, style))));
+            row_cells.push(Cell::from(lines));
         }
         table_rows.push(Row::new(row_cells));
     }
@@ -66,4 +78,15 @@ pub fn draw(frame: &mut Frame, app: &mut App, palette: &Palette, area: Rect) {
     )
     .column_spacing(0);
     frame.render_widget(table, rows[1]);
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        format!(
+            "{}…",
+            s.chars().take(max.saturating_sub(1)).collect::<String>()
+        )
+    }
 }

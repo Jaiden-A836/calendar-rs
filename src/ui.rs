@@ -10,19 +10,29 @@ use ratatui::Frame;
 use crate::app::{App, Screen};
 use crate::model::ViewMode;
 use crate::theme::Palette;
+use crate::ui::layout::calendar_color;
 
 pub fn draw(frame: &mut Frame, app: &mut App, palette: &Palette) {
     let area = frame.area();
+    let alert_h = if app.active_alert.is_some() { 3 } else { 0 };
+
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(3),
             Constraint::Min(0),
-            Constraint::Length(1),
+            Constraint::Length(alert_h),
+            Constraint::Length(2),
         ])
         .split(area);
 
-    let header = Paragraph::new(Line::from(vec![
+    app.toolbar_mut().set_from_area(chunks[0]);
+
+    let header_line = Line::from(vec![
+        Span::styled(" ◀ ", Style::default().fg(palette.muted)),
+        Span::styled(" ▶ ", Style::default().fg(palette.muted)),
+        Span::styled(" today ", Style::default().fg(palette.muted)),
+        Span::raw("  "),
         Span::styled(
             app.title(),
             Style::default()
@@ -30,20 +40,19 @@ pub fn draw(frame: &mut Frame, app: &mut App, palette: &Palette) {
                 .add_modifier(Modifier::BOLD),
         ),
         Span::raw("  "),
-        Span::styled(view_label(app.view), Style::default().fg(palette.muted)),
-        Span::raw("  "),
-        Span::styled(
-            connection_label(&app.provider_state),
-            Style::default().fg(palette.accent),
+        Span::styled(" month ", Style::default().fg(palette.accent)),
+        Span::styled(" week ", Style::default().fg(palette.accent)),
+        Span::styled(" day ", Style::default().fg(palette.accent)),
+    ]);
+    frame.render_widget(
+        Paragraph::new(header_line).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(palette.surface))
+                .style(Style::default().bg(palette.bg)),
         ),
-    ]))
-    .block(
-        Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(palette.surface))
-            .style(Style::default().bg(palette.bg)),
+        chunks[0],
     );
-    frame.render_widget(header, chunks[0]);
 
     match app.screen {
         Screen::Calendar => draw_calendar(frame, app, palette, chunks[1]),
@@ -52,9 +61,39 @@ pub fn draw(frame: &mut Frame, app: &mut App, palette: &Palette) {
         Screen::Status => draw_status(frame, app, palette, chunks[1]),
     }
 
+    if let Some(alert) = &app.active_alert {
+        let block = Block::default()
+            .title(" Reminder ")
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(palette.danger))
+            .style(Style::default().bg(palette.bg));
+        let text = vec![
+            Line::from(Span::styled(
+                &alert.title,
+                Style::default()
+                    .fg(palette.text)
+                    .add_modifier(Modifier::BOLD),
+            )),
+            Line::from(Span::styled(
+                &alert.detail,
+                Style::default().fg(palette.muted),
+            )),
+            Line::from(Span::styled(
+                "Enter / Esc dismiss",
+                Style::default().fg(palette.muted),
+            )),
+        ];
+        frame.render_widget(Paragraph::new(text).block(block), chunks[2]);
+    }
+
     let footer = Paragraph::new(app.status_message.clone())
-        .style(Style::default().fg(palette.muted).bg(palette.bg));
-    frame.render_widget(footer, chunks[2]);
+        .style(Style::default().fg(palette.muted).bg(palette.bg))
+        .block(
+            Block::default()
+                .borders(Borders::TOP)
+                .border_style(Style::default().fg(palette.surface)),
+        );
+    frame.render_widget(footer, chunks[3]);
 }
 
 fn draw_calendar(frame: &mut Frame, app: &mut App, palette: &Palette, area: Rect) {
@@ -75,6 +114,14 @@ fn draw_editor(frame: &mut Frame, app: &App, palette: &Palette, area: Rect) {
 
     let d = &app.draft;
     let date_label = d.date.format("%Y-%m-%d").to_string();
+    let start_label = d.start_time.format("%H:%M").to_string();
+    let end_label = d.end_time.format("%H:%M").to_string();
+    let all_day = if d.all_day { "yes" } else { "no" };
+    let reminder_label = d
+        .reminder_minutes
+        .map(|m| format!("{m} min"))
+        .unwrap_or_else(|| "none".into());
+
     let text = vec![
         Line::from(field_line(
             "Title",
@@ -98,10 +145,31 @@ fn draw_editor(frame: &mut Frame, app: &App, palette: &Palette, area: Rect) {
             palette,
         )),
         Line::from(field_line(
-            "Date",
+            "Date (YYYYMMDD)",
             &date_label,
             d.field,
             crate::app::EditorField::Date,
+            palette,
+        )),
+        Line::from(field_line(
+            "Start (HHMM)",
+            &start_label,
+            d.field,
+            crate::app::EditorField::Start,
+            palette,
+        )),
+        Line::from(field_line(
+            "End (HHMM)",
+            &end_label,
+            d.field,
+            crate::app::EditorField::End,
+            palette,
+        )),
+        Line::from(field_line(
+            "All-day (a)",
+            all_day,
+            d.field,
+            crate::app::EditorField::Title,
             palette,
         )),
         Line::from(field_line(
@@ -111,8 +179,15 @@ fn draw_editor(frame: &mut Frame, app: &App, palette: &Palette, area: Rect) {
             crate::app::EditorField::Recurrence,
             palette,
         )),
+        Line::from(field_line(
+            "Reminder (min)",
+            &reminder_label,
+            d.field,
+            crate::app::EditorField::Reminder,
+            palette,
+        )),
         Line::from(Span::styled(
-            "Enter save · Esc cancel · Tab next field",
+            "Enter save · Esc cancel · Tab fields · a toggle all-day",
             Style::default().fg(palette.muted),
         )),
     ];
@@ -121,12 +196,16 @@ fn draw_editor(frame: &mut Frame, app: &App, palette: &Palette, area: Rect) {
 
 fn draw_search(frame: &mut Frame, app: &App, palette: &Palette, area: Rect) {
     frame.render_widget(Clear, area);
+    let cap = app.color_capability();
     let results: Vec<Line> = app
         .store
         .search(&app.search_query)
         .into_iter()
         .take(12)
-        .map(|e| Line::from(e.title.clone()))
+        .map(|e| {
+            let color = calendar_color(app.store.event_color(e.calendar_id), cap);
+            Line::from(Span::styled(e.title.as_str(), Style::default().fg(color)))
+        })
         .collect();
     let mut lines = vec![Line::from(vec![
         Span::styled("Search: ", Style::default().fg(palette.accent)),
@@ -175,22 +254,4 @@ fn field_line<'a>(
         Span::styled(format!("{label}: "), Style::default().fg(palette.muted)),
         Span::styled(value, style),
     ]
-}
-
-fn view_label(view: ViewMode) -> &'static str {
-    match view {
-        ViewMode::Month => "[Month m]",
-        ViewMode::Week => "[Week w]",
-        ViewMode::Day => "[Day d]",
-    }
-}
-
-fn connection_label(state: &crate::providers::ConnectionState) -> String {
-    use crate::providers::ConnectionState;
-    match state {
-        ConnectionState::Disconnected => "Local".into(),
-        ConnectionState::Connecting => "Syncing…".into(),
-        ConnectionState::Connected => "Connected".into(),
-        ConnectionState::Error(e) => format!("Error: {e}"),
-    }
 }

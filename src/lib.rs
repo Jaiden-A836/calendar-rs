@@ -4,6 +4,7 @@ pub mod app;
 pub mod error;
 pub mod model;
 pub mod providers;
+pub mod reminders;
 pub mod storage;
 pub mod terminal;
 pub mod theme;

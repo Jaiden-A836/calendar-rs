@@ -257,6 +257,7 @@ fn map_google_event(calendar_id: uuid::Uuid, item: GoogleEventItem) -> Option<Ev
         end,
         recurrence: None,
         reminders: Vec::new(),
+        external_id: Some(item.id),
         created_at: now,
         updated_at: now,
     })

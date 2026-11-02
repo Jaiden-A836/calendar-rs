@@ -6,9 +6,11 @@ use ratatui::Frame;
 
 use crate::app::App;
 use crate::theme::Palette;
+use crate::ui::layout::calendar_color;
 
 pub fn draw(frame: &mut Frame, app: &App, palette: &Palette, area: Rect) {
     let days = app.week_days();
+    let cap = app.color_capability();
     let columns = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Ratio(1, 7); 7])
@@ -23,10 +25,8 @@ pub fn draw(frame: &mut Frame, app: &App, palette: &Palette, area: Rect) {
             .into_iter()
             .take(8)
             .map(|e| {
-                Line::from(Span::styled(
-                    e.title.as_str(),
-                    Style::default().fg(palette.text),
-                ))
+                let color = calendar_color(app.store.event_color(e.calendar_id), cap);
+                Line::from(Span::styled(e.title.as_str(), Style::default().fg(color)))
             })
             .collect();
         let mut block = Block::default()

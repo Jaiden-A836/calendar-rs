@@ -70,6 +70,7 @@ fn parse_ical_event(calendar_id: uuid::Uuid, raw: &IcalEvent) -> Option<Event> {
         end,
         recurrence,
         reminders: Vec::new(),
+        external_id: None,
         created_at: now,
         updated_at: now,
     })

@@ -18,6 +18,12 @@ pub enum KeyAction {
     Confirm,
     NextField,
     PrevField,
+    MoveEventLeft,
+    MoveEventRight,
+    Dismiss,
+    Sync,
+    Today,
+    ToggleAllDay,
     Char(char),
 }
 

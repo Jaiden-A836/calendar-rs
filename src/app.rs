@@ -1,4 +1,4 @@
-use chrono::{Datelike, Duration, NaiveDate, NaiveTime, Utc};
+use chrono::{Datelike, Duration, Local, NaiveDate, NaiveTime, Timelike, Utc};
 use uuid::Uuid;
 
 use crate::error::{Error, Result};
@@ -6,11 +6,16 @@ use crate::model::{
     expand_occurrences, month_grid_anchor, week_start, CalendarStore, Event, EventTime, Recurrence,
     Reminder, ViewMode,
 };
+use crate::providers::google::GoogleProvider;
+use crate::providers::CalendarProvider;
 use crate::providers::ConnectionState;
+use crate::reminders::{DueReminder, ReminderScheduler};
 use crate::storage;
+use crate::terminal::capabilities::ColorCapability;
 use crate::terminal::input::{InputEvent, KeyAction};
 use crate::terminal::TerminalSession;
 use crate::ui;
+use crate::ui::layout::{ToolbarHit, ToolbarLayout};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -78,6 +83,10 @@ pub struct App {
     pub provider_state: ConnectionState,
     pub dirty: bool,
     month_layout: ui::layout::MonthLayout,
+    toolbar: ToolbarLayout,
+    reminder_scheduler: ReminderScheduler,
+    pub active_alert: Option<DueReminder>,
+    color_cap: ColorCapability,
 }
 
 impl App {
@@ -87,6 +96,10 @@ impl App {
 
     pub fn month_layout_mut(&mut self) -> &mut ui::layout::MonthLayout {
         &mut self.month_layout
+    }
+
+    pub fn toolbar_mut(&mut self) -> &mut ToolbarLayout {
+        &mut self.toolbar
     }
     pub fn load() -> Result<Self> {
         let store = storage::load_store().unwrap_or_else(|_| CalendarStore::default_local());
@@ -103,12 +116,22 @@ impl App {
             provider_state: ConnectionState::Disconnected,
             dirty: false,
             month_layout: ui::layout::MonthLayout::default(),
+            toolbar: ToolbarLayout::default(),
+            reminder_scheduler: ReminderScheduler::new(),
+            active_alert: None,
+            color_cap: ColorCapability::Basic,
         })
+    }
+
+    pub fn color_capability(&self) -> ColorCapability {
+        self.color_cap
     }
 
     pub fn run(&mut self) -> Result<()> {
         let mut terminal = TerminalSession::enter()?;
+        self.color_cap = terminal.caps.color;
         loop {
+            self.poll_reminders();
             let palette = terminal.palette;
             terminal.draw(|frame| ui::draw(frame, self, &palette))?;
             if let Some(event) =
@@ -142,6 +165,15 @@ impl App {
     }
 
     fn handle_key(&mut self, action: KeyAction) -> Result<bool> {
+        if self.active_alert.is_some()
+            && matches!(
+                action,
+                KeyAction::Cancel | KeyAction::Confirm | KeyAction::Dismiss | KeyAction::Char(' ')
+            )
+        {
+            self.active_alert = None;
+            return Ok(false);
+        }
         match self.screen {
             Screen::EventEditor => self.handle_editor_key(action),
             Screen::Search => self.handle_search_key(action),
@@ -167,6 +199,10 @@ impl App {
             KeyAction::ViewMonth => self.view = ViewMode::Month,
             KeyAction::ViewWeek => self.view = ViewMode::Week,
             KeyAction::ViewDay => self.view = ViewMode::Day,
+            KeyAction::Today => self.focus_date = Utc::now().date_naive(),
+            KeyAction::Sync => self.try_sync_google(),
+            KeyAction::MoveEventLeft => self.move_selected_event(-1),
+            KeyAction::MoveEventRight => self.move_selected_event(1),
             KeyAction::Prev => self.navigate_prev(),
             KeyAction::Next => self.navigate_next(),
             KeyAction::Up => self.move_selection(-7),
@@ -209,7 +245,13 @@ impl App {
             KeyAction::Confirm => self.commit_draft()?,
             KeyAction::NextField => self.draft.field = self.draft.field.next(),
             KeyAction::PrevField => self.draft.field = self.draft.field.prev_field(),
-            KeyAction::Char(c) => self.draft.push_char(c),
+            KeyAction::Char(c) => {
+                if c == 'a' {
+                    self.draft.all_day = !self.draft.all_day;
+                } else {
+                    self.draft.push_char(c);
+                }
+            }
             KeyAction::DeleteEvent => {
                 self.draft.pop_char();
             }
@@ -219,6 +261,17 @@ impl App {
     }
 
     fn handle_mouse(&mut self, x: u16, y: u16) {
+        if let Some(hit) = self.toolbar.hit(x, y) {
+            match hit {
+                ToolbarHit::Prev => self.navigate_prev(),
+                ToolbarHit::Next => self.navigate_next(),
+                ToolbarHit::Today => self.focus_date = Utc::now().date_naive(),
+                ToolbarHit::ViewMonth => self.view = ViewMode::Month,
+                ToolbarHit::ViewWeek => self.view = ViewMode::Week,
+                ToolbarHit::ViewDay => self.view = ViewMode::Day,
+            }
+            return;
+        }
         if self.view != ViewMode::Month {
             return;
         }
@@ -341,6 +394,52 @@ impl App {
         days.dedup();
         days
     }
+
+    fn poll_reminders(&mut self) {
+        let now = Utc::now();
+        for due in self.reminder_scheduler.tick(&self.store, now) {
+            self.status_message = format!("Reminder: {}", due.title);
+            self.active_alert = Some(due);
+        }
+    }
+
+    fn move_selected_event(&mut self, delta_days: i64) {
+        let Some(id) = self.selected_event else {
+            return;
+        };
+        if self.store.move_event_day(id, delta_days).is_ok() {
+            self.dirty = true;
+            self.focus_date += Duration::days(delta_days);
+        }
+    }
+
+    fn try_sync_google(&mut self) {
+        match GoogleProvider::from_env() {
+            Ok(mut provider) => {
+                self.provider_state = ConnectionState::Connecting;
+                self.status_message = "Google sync: checking token…".into();
+                let Ok(rt) = tokio::runtime::Runtime::new() else {
+                    self.status_message = "Could not start async runtime.".into();
+                    return;
+                };
+                match rt.block_on(provider.connect()) {
+                    Ok(()) => {
+                        self.provider_state = ConnectionState::Connected;
+                        self.status_message =
+                            "Google token OK. Use providers::sync for full import.".into();
+                    }
+                    Err(e) => {
+                        self.provider_state = ConnectionState::Error(e.to_string());
+                        self.status_message = format!("Google: {e}");
+                    }
+                }
+            }
+            Err(e) => {
+                self.provider_state = ConnectionState::Error(e.to_string());
+                self.status_message = e.to_string();
+            }
+        }
+    }
 }
 
 impl EditorField {
@@ -364,6 +463,8 @@ impl EventDraft {
         let (date, start_time, end_time, all_day) = match (&event.start, &event.end) {
             (EventTime::AllDay { date }, _) => (*date, NaiveTime::MIN, NaiveTime::MIN, true),
             (EventTime::Timed { start, .. }, EventTime::Timed { end, .. }) => {
+                let start = start.with_timezone(&Local);
+                let end = end.with_timezone(&Local);
                 (start.date_naive(), start.time(), end.time(), false)
             }
             _ => (
@@ -399,9 +500,32 @@ impl EventDraft {
             EditorField::Title => self.title.push(c),
             EditorField::Description => self.description.push(c),
             EditorField::Location => self.location.push(c),
-            EditorField::Date | EditorField::Start | EditorField::End => {}
+            EditorField::Date => self.edit_date(c),
+            EditorField::Start => Self::edit_time_field(&mut self.start_time, c),
+            EditorField::End => Self::edit_time_field(&mut self.end_time, c),
             EditorField::Recurrence => self.recurrence.push(c),
-            EditorField::Reminder => {}
+            EditorField::Reminder => self.edit_reminder(c),
+        }
+    }
+
+    fn edit_reminder(&mut self, c: char) {
+        if c.is_ascii_digit() {
+            let digit = c.to_digit(10).unwrap_or(0) as i64;
+            let base = self.reminder_minutes.unwrap_or(0);
+            self.reminder_minutes = Some(base.saturating_mul(10).saturating_add(digit));
+        }
+    }
+
+    fn edit_date(&mut self, c: char) {
+        if !c.is_ascii_digit() {
+            return;
+        }
+        let s = format!("{}{}", self.date.format("%Y%m%d"), c);
+        if s.len() > 8 {
+            return;
+        }
+        if let Ok(d) = NaiveDate::parse_from_str(&s, "%Y%m%d") {
+            self.date = d;
         }
     }
 
@@ -419,7 +543,25 @@ impl EventDraft {
             EditorField::Recurrence => {
                 self.recurrence.pop();
             }
+            EditorField::Reminder => {
+                self.reminder_minutes = None;
+            }
             _ => {}
+        }
+    }
+
+    fn edit_time_field(time: &mut NaiveTime, c: char) {
+        if !c.is_ascii_digit() {
+            return;
+        }
+        let digit = c.to_digit(10).unwrap_or(0);
+        let h = time.hour();
+        let m = time.minute();
+        let combined = (h * 100 + m) * 10 + digit;
+        let nh = (combined / 100) % 100;
+        let nm = combined % 100;
+        if let Some(t) = NaiveTime::from_hms_opt(nh.min(23), nm.min(59), 0) {
+            *time = t;
         }
     }
 
@@ -430,15 +572,17 @@ impl EventDraft {
             let start = self
                 .date
                 .and_time(self.start_time)
-                .and_local_timezone(Utc)
+                .and_local_timezone(Local)
                 .single()
-                .ok_or_else(|| Error::Other("invalid start time".into()))?;
+                .ok_or_else(|| Error::Other("invalid start time".into()))?
+                .with_timezone(&Utc);
             let end = self
                 .date
                 .and_time(self.end_time)
-                .and_local_timezone(Utc)
+                .and_local_timezone(Local)
                 .single()
-                .ok_or_else(|| Error::Other("invalid end time".into()))?;
+                .ok_or_else(|| Error::Other("invalid end time".into()))?
+                .with_timezone(&Utc);
             Event::new_timed(calendar_id, self.title.trim(), start, end)
         };
         event.title = self.title.trim().into();
@@ -492,5 +636,5 @@ fn month_name(month: u32) -> &'static str {
 }
 
 fn help_text() -> String {
-    "Ctrl+Q quit · n/w/d views · arrows navigate · Ctrl+N new · Ctrl+E edit · Shift+Del delete · Ctrl+F search · Ctrl+S save · mouse: click day".into()
+    "Ctrl+Q quit · t today · ◀▶/arrows navigate · Ctrl+←/→ move event · m/w/d views · Ctrl+N/E · Shift+Del delete · Ctrl+F search · Ctrl+S save · Ctrl+Y Google check · reminders in-app".into()
 }

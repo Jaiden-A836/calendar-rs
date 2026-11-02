@@ -6,8 +6,10 @@ use ratatui::Frame;
 
 use crate::app::App;
 use crate::theme::Palette;
+use crate::ui::layout::calendar_color;
 
 pub fn draw(frame: &mut Frame, app: &App, palette: &Palette, area: Rect) {
+    let cap = app.color_capability();
     let chunks = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Length(8), Constraint::Min(0)])
@@ -26,10 +28,8 @@ pub fn draw(frame: &mut Frame, app: &App, palette: &Palette, area: Rect) {
         .events_on(app.focus_date)
         .into_iter()
         .map(|e| {
-            Line::from(Span::styled(
-                e.title.clone(),
-                Style::default().fg(palette.text),
-            ))
+            let color = calendar_color(app.store.event_color(e.calendar_id), cap);
+            Line::from(Span::styled(e.title.clone(), Style::default().fg(color)))
         })
         .collect();
 
