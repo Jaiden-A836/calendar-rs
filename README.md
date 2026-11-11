@@ -14,7 +14,7 @@ cargo build --release
 cargo run --release
 ```
 
-Binary name: `calendar`.
+Binary name: `calendar-rs`.
 
 ### Data location
 
@@ -53,7 +53,7 @@ Event editor: `Tab` / `Shift+Tab` fields, `a` toggle all-day, type digits for da
 
 ## Reminders (in-app)
 
-Reminders fire **inside the terminal** while `calendar` is running (no macOS Notification Center / Windows toast / Linux notify-send). A banner appears at the bottom; dismiss with `Enter`, `Esc`, or Space.
+Reminders fire **inside the terminal** while `calendar-rs` is running (no macOS Notification Center / Windows toast / Linux notify-send). A banner appears at the bottom; dismiss with `Enter`, `Esc`, or Space.
 
 Timed events use UTC for scheduling; all-day events use a 09:00 UTC anchor minus the reminder offset.
 

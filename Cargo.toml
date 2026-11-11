@@ -7,7 +7,7 @@ license = "MIT"
 readme = "README.md"
 
 [[bin]]
-name = "calendar"
+name = "calendar-rs"
 path = "src/main.rs"
 
 [dependencies]
