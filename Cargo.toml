@@ -11,7 +11,7 @@ name = "calendar"
 path = "src/main.rs"
 
 [dependencies]
-forge-tui = { path = "../forge-tui" }
+forge-ui = { path = "../forge-ui" }
 anyhow = "1"
 async-trait = "0.1"
 chrono = { version = "0.4", features = ["serde"] }
