@@ -5,6 +5,8 @@ use calendar_rs::storage;
 use tracing_subscriber::EnvFilter;
 
 fn main() -> anyhow::Result<()> {
+    // Resolve the palette to what this terminal can show (256 or 16 colors, or none).
+    forge_ui::theme::init_default();
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::from_default_env())
         .init();
