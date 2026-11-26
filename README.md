@@ -41,13 +41,14 @@ cargo run --release -- --export /path/to/calendar.ics
 | `Ctrl+←` / `Ctrl+→` | Move selected event by one day |
 | `m` / `w` / `d` or header clicks | Month / week / day |
 | `Ctrl+N` / `Ctrl+E` | New / edit event |
-| `Shift+Backspace` | Delete selected event |
+| `PgUp` / `PgDn` or `[` / `]` | Previous / next month, week, or day |
+| `Shift+Backspace` | Delete selected event (asks first) |
 | `Ctrl+F` | Search |
 | `Ctrl+S` | Save now |
 | `Ctrl+Y` | Check Google OAuth token (see providers) |
 | `?` | Help overlay |
-| Mouse | Header toolbar; month grid day selection |
-| Scroll | Change date |
+| Mouse | Every command has a toolbar button. Click a day to select it, double-click a day for its day view, click an event to select it, double-click an event to edit it. In the editor click a field to move to it |
+| Scroll | Change the week (day in the day view) |
 
 Event editor: `Tab` / `Shift+Tab` fields, `a` toggle all-day, type digits for date/times/reminder, `Enter` save, `Esc` cancel.
 

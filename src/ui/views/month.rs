@@ -1,92 +1,128 @@
-use chrono::Datelike;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use chrono::{Datelike, Local, NaiveDate};
+use forge_ui::theme::surface_raised;
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Cell, Row, Table};
+use ratatui::widgets::{Block, Paragraph};
 use ratatui::Frame;
 
-use crate::app::App;
-use crate::model::month_grid_anchor;
+use super::event_line;
+use crate::app::{App, Hit};
+use crate::model::Event;
 use crate::theme::Palette;
-use crate::ui::layout::calendar_color;
+
+const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 pub fn draw(frame: &mut Frame, app: &mut App, palette: &Palette, area: Rect) {
-    let anchor = month_grid_anchor(app.focus_date);
-    let cap = app.color_capability();
-
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(palette.surface))
-        .style(Style::default().bg(palette.bg));
-
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-
-    let rows = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Min(0)])
-        .split(inner);
-
-    let weekdays = Row::new(vec!["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"])
-        .style(Style::default().fg(palette.muted));
-    let header = Table::new(
-        vec![weekdays],
-        std::iter::repeat_n(Constraint::Percentage(100 / 7), 7),
-    );
-    frame.render_widget(header, rows[0]);
-    app.month_layout_mut().set_grid(rows[1], anchor);
-
-    let cells = app.month_cells();
-    let mut table_rows = Vec::new();
-    for week in cells.chunks(7) {
-        let mut row_cells = Vec::new();
-        for day in week {
-            let in_month = day.month() == app.focus_date.month();
-            let is_focus = *day == app.focus_date;
-            let events = app.store.events_on(*day);
-            let mut lines = vec![Line::from(Span::styled(
-                format!("{}", day.day()),
-                Style::default()
-                    .fg(if is_focus {
-                        palette.accent
-                    } else if in_month {
-                        palette.text
-                    } else {
-                        palette.muted
-                    })
-                    .add_modifier(if is_focus {
-                        Modifier::BOLD
-                    } else {
-                        Modifier::empty()
-                    }),
-            ))];
-            for event in events.iter().take(3) {
-                let color = calendar_color(app.store.event_color(event.calendar_id), cap);
-                lines.push(Line::from(Span::styled(
-                    truncate(&event.title, 8),
-                    Style::default().fg(color),
-                )));
-            }
-            row_cells.push(Cell::from(lines));
-        }
-        table_rows.push(Row::new(row_cells));
+    if area.width < 21 || area.height < 8 {
+        return;
     }
-
-    let table = Table::new(
-        table_rows,
-        std::iter::repeat_n(Constraint::Percentage(100 / 7), 7),
-    )
-    .column_spacing(0);
-    frame.render_widget(table, rows[1]);
+    let [header, grid] = Layout::vertical([Constraint::Length(1), Constraint::Min(6)]).areas(area);
+    let cell_w = grid.width / 7;
+    let extra = grid.width - cell_w * 7;
+    let rows = 6u16;
+    let cell_h = (grid.height / rows).max(2);
+    let x_of = |col: u16| grid.x + col * cell_w + col.min(extra);
+    let width_of = |col: u16| cell_w + u16::from(col < extra);
+    for (col, name) in WEEKDAYS.iter().enumerate() {
+        let col = col as u16;
+        frame.render_widget(
+            Paragraph::new(format!(" {name}")).style(
+                Style::default()
+                    .fg(palette.muted)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Rect::new(x_of(col), header.y, width_of(col), 1),
+        );
+    }
+    let today = Local::now().date_naive();
+    let focus = app.focus_date;
+    let cells = app.month_cells();
+    for (index, day) in cells.iter().enumerate() {
+        let col = (index % 7) as u16;
+        let row = (index / 7) as u16;
+        let y = grid.y + row * cell_h;
+        if y + cell_h > grid.bottom() + 1 {
+            break;
+        }
+        // A one-cell gap on the right and bottom shows the page between cells.
+        let rect = Rect::new(
+            x_of(col),
+            y,
+            width_of(col).saturating_sub(1),
+            cell_h
+                .saturating_sub(1)
+                .max(1)
+                .min(grid.bottom().saturating_sub(y)),
+        );
+        draw_day(frame, app, palette, *day, rect, today, focus);
+    }
 }
 
-fn truncate(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_string()
+fn draw_day(
+    frame: &mut Frame,
+    app: &mut App,
+    palette: &Palette,
+    day: NaiveDate,
+    rect: Rect,
+    today: NaiveDate,
+    focus: NaiveDate,
+) {
+    let in_month = day.month() == focus.month();
+    let selected = day == focus;
+    let bg = if selected {
+        surface_raised()
+    } else if in_month {
+        palette.surface
     } else {
-        format!(
-            "{}…",
-            s.chars().take(max.saturating_sub(1)).collect::<String>()
-        )
+        palette.bg
+    };
+    frame.render_widget(Block::new().style(Style::default().bg(bg)), rect);
+    app.hits.push(rect, Hit::Day(day));
+    let number_style = if day == today {
+        Style::default()
+            .fg(palette.bg)
+            .bg(palette.accent)
+            .add_modifier(Modifier::BOLD)
+    } else if selected {
+        Style::default()
+            .fg(palette.accent)
+            .bg(bg)
+            .add_modifier(Modifier::BOLD)
+    } else if in_month {
+        Style::default().fg(palette.text).bg(bg)
+    } else {
+        Style::default().fg(palette.muted).bg(bg)
+    };
+    let events: Vec<Event> = app.store.events_on(day).into_iter().cloned().collect();
+    let count = if events.is_empty() {
+        String::new()
+    } else {
+        format!(" {}", events.len())
+    };
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(format!(" {} ", day.day()), number_style),
+            Span::styled(count, Style::default().fg(palette.muted).bg(bg)),
+        ])),
+        Rect { height: 1, ..rect },
+    );
+    let room = rect.height.saturating_sub(1) as usize;
+    let shown = if events.len() > room && room > 0 {
+        room - 1
+    } else {
+        events.len().min(room)
+    };
+    for (i, event) in events.iter().take(shown).enumerate() {
+        let line = Rect::new(rect.x, rect.y + 1 + i as u16, rect.width, 1);
+        event_line(frame, app, palette, event, day, line, false);
+    }
+    if events.len() > shown && room > 0 {
+        let more = Rect::new(rect.x, rect.y + 1 + shown as u16, rect.width, 1);
+        frame.render_widget(
+            Paragraph::new(format!(" +{} more", events.len() - shown))
+                .style(Style::default().fg(palette.muted).bg(bg)),
+            more,
+        );
     }
 }

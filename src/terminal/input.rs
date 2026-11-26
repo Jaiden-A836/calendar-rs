@@ -24,6 +24,10 @@ pub enum KeyAction {
     Sync,
     Today,
     ToggleAllDay,
+    Backspace,
+    PrevPeriod,
+    NextPeriod,
+    Help,
     Char(char),
 }
 
